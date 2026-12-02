@@ -56,10 +56,14 @@
     await settle(monitor);
     assert(onlyTimer().delay === 20000, 'Expiration did not schedule refresh');
     assert(monitor.shadowRoot.textContent.includes('Zuletzt aktualisiert:'), 'Last fetch time missing');
+    const firstStationHeader = monitor.shadowRoot.querySelector('.station-header');
 
     fire();
     await settle(monitor);
     assert(requests.length === 2, 'Expiration did not trigger a request');
+    assert(monitor.shadowRoot.textContent.includes('First'), 'Previous data disappeared during refresh');
+    assert(!monitor.shadowRoot.textContent.includes('Loading data...'), 'Refresh replaced the widget with loading state');
+    assert(monitor.shadowRoot.querySelector('.station-header') === firstStationHeader, 'Refresh replaced the existing widget');
     reply(requests[1], response('Second', '/Date(1+0200)/'));
     await settle(monitor);
     assert(monitor.shadowRoot.textContent.includes('Second'), 'Refreshed data not rendered');
@@ -77,6 +81,7 @@
     await settle(monitor);
     requests[3].reject(new Error('offline'));
     await settle(monitor);
+    assert(monitor.shadowRoot.textContent.includes('Third'), 'Previous data disappeared after refresh failure');
     assert(onlyTimer().delay === 60000, 'Failed request did not schedule retry');
     fire();
     await settle(monitor);

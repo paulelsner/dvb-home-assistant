@@ -1,6 +1,6 @@
-import { css, html, LitElement } from "lit";
+import { css, html, LitElement, TemplateResult } from "lit";
 import { Task } from '@lit/task';
-import { customElement, property } from "lit/decorators.js";
+import { customElement, property, state } from "lit/decorators.js";
 import { fetchDepartures } from "services/api-service";
 import { Departure, StationMonitorRequest } from "types/types";
 import { convertMsJSONDate } from "utils/helper";
@@ -12,7 +12,7 @@ const RETRY_DELAY = 60_000;
 const MIN_REFRESH_DELAY = 5_000;
 const MAX_REFRESH_DELAY = 2_147_483_647;
 
-type DepartureResult = { data: StationMonitorRequest; fetchedAt: Date };
+type DepartureResult = { stopId: string; data: StationMonitorRequest; fetchedAt: Date };
 
 /**
  * Departure monitor element, queries data for a given station 
@@ -29,6 +29,7 @@ export class DepartureMonitor extends LitElement {
   @property({ attribute: false }) displayedDepartureLimit?: number;
   @property({ attribute: false }) showLastUpdated = true;
 
+  @state() private lastResult?: DepartureResult;
   private refreshTimer?: ReturnType<typeof setTimeout>;
   private hasConnected = false;
 
@@ -38,7 +39,9 @@ export class DepartureMonitor extends LitElement {
       this.clearRefreshTimer();
       const data = await fetchDepartures({ stopId, retrievedDepartureLimit, signal });
       signal.throwIfAborted();
-      return { data, fetchedAt: new Date() };
+      const result = { stopId, data, fetchedAt: new Date() };
+      this.lastResult = result;
+      return result;
     },
     onComplete: ({ data }) => {
       if (!this.isConnected) return;
@@ -134,37 +137,47 @@ export class DepartureMonitor extends LitElement {
     return matchingDepartures.slice(0, this.getDisplayedDepartureLimit());
   }
 
+  private renderResult({ data: result, fetchedAt }: DepartureResult, error?: unknown): TemplateResult {
+    const platformFilter = this.getPlatformFilter();
+    const departures = this.getDisplayedDepartures(result, platformFilter);
+
+    return html`
+      <div>
+        <div class="station-header">
+          <svg xmlns="http://www.w3.org/2000/svg" height="40" viewBox="0 0 74 74">
+            ${Icons.Station}
+          </svg>
+          <span class="station-name">${result.Name ?? "Station unbekannt"}</span>
+        </div>
+
+        <div class="departures">
+          ${departures.map(departure => html`
+            <departure-entry .departure=${departure}></departure-entry>
+          `)}
+          ${departures.length === 0
+            ? html`<div>${platformFilter.size > 0
+              ? "Keine Abfahrten für die gewählten Bahnsteige."
+              : "Keine bevorstehenden Abfahrten."}</div>`
+            : ""}
+        </div>
+        ${error !== undefined ? html`<div class="error">${error}</div>` : ""}
+        ${this.showLastUpdated
+          ? html`<div class="last-updated">Zuletzt aktualisiert: ${fetchedAt.toLocaleString("de-DE")}</div>`
+          : ""}
+      </div>
+    `;
+  }
+
   render() {
+    const cachedResult = this.lastResult?.stopId === this.stopId ? this.lastResult : undefined;
+
     return html`
       <div class="departure-monitor">
         ${this._fetchDepartures.render({
           initial: () => html`<div>Loading data...</div>`,
-          pending: () => html`<div>Loading data...</div>`,
-          complete: ({ data: result, fetchedAt }: DepartureResult) => html`
-            <div>
-              <div class="station-header">
-                <svg  xmlns="http://www.w3.org/2000/svg" height="40" viewBox="0 0 74 74">
-                  ${Icons.Station}
-                </svg>
-                <span class="station-name">${result.Name ?? "Station unbekannt"}</span>
-              </div>
-
-              <div class="departures">
-                ${this.getDisplayedDepartures(result, this.getPlatformFilter()).map(departure => html`
-                  <departure-entry .departure=${departure}></departure-entry>
-                `)}
-                ${this.getDisplayedDepartures(result, this.getPlatformFilter()).length === 0
-                  ? html`<div>${this.getPlatformFilter().size > 0
-                    ? "Keine Abfahrten für die gewählten Bahnsteige."
-                    : "Keine bevorstehenden Abfahrten."}</div>`
-                  : ""}
-              </div>
-              ${this.showLastUpdated
-                ? html`<div class="last-updated">Zuletzt aktualisiert: ${fetchedAt.toLocaleString("de-DE")}</div>`
-                : ""}
-            </div>
-          `,
-          error: (e) => html`<div class="error">${e}</div>`
+          pending: () => cachedResult ? this.renderResult(cachedResult) : html`<div>Loading data...</div>`,
+          complete: (result: DepartureResult) => this.renderResult(result),
+          error: (e) => cachedResult ? this.renderResult(cachedResult, e) : html`<div class="error">${e}</div>`
         })}
       </div>
     `
