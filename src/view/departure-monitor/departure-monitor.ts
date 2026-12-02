@@ -3,9 +3,16 @@ import { Task } from '@lit/task';
 import { customElement, property } from "lit/decorators.js";
 import { fetchDepartures } from "services/api-service";
 import { Departure, StationMonitorRequest } from "types/types";
+import { convertMsJSONDate } from "utils/helper";
 
 import "./departure-entry.ts"
 import * as Icons from "../../assets/icons"
+
+const RETRY_DELAY = 60_000;
+const MIN_REFRESH_DELAY = 5_000;
+const MAX_REFRESH_DELAY = 2_147_483_647;
+
+type DepartureResult = { data: StationMonitorRequest; fetchedAt: Date };
 
 /**
  * Departure monitor element, queries data for a given station 
@@ -20,11 +27,56 @@ export class DepartureMonitor extends LitElement {
   @property({ attribute: false }) platforms: string[] = [];
   @property({ attribute: false }) retrievedDepartureLimit?: number;
   @property({ attribute: false }) displayedDepartureLimit?: number;
+  @property({ attribute: false }) showLastUpdated = true;
+
+  private refreshTimer?: ReturnType<typeof setTimeout>;
+  private hasConnected = false;
 
   private _fetchDepartures = new Task(this, {
     args: () => [this.stopId, this.retrievedDepartureLimit] as const,
-    task: async ([stopId, retrievedDepartureLimit]) => await fetchDepartures({ stopId, retrievedDepartureLimit })
-  })
+    task: async ([stopId, retrievedDepartureLimit], { signal }): Promise<DepartureResult> => {
+      this.clearRefreshTimer();
+      const data = await fetchDepartures({ stopId, retrievedDepartureLimit, signal });
+      signal.throwIfAborted();
+      return { data, fetchedAt: new Date() };
+    },
+    onComplete: ({ data }) => {
+      if (!this.isConnected) return;
+      const expiration = data.ExpirationTime ? convertMsJSONDate(data.ExpirationTime).getTime() : 0;
+      const delay = expiration > 0 && Number.isFinite(expiration)
+        ? Math.min(MAX_REFRESH_DELAY, Math.max(MIN_REFRESH_DELAY, expiration - Date.now()))
+        : RETRY_DELAY;
+      this.scheduleRefresh(delay);
+    },
+    onError: () => {
+      if (this.isConnected) this.scheduleRefresh(RETRY_DELAY);
+    }
+  });
+
+  connectedCallback() {
+    super.connectedCallback();
+    if (this.hasConnected) void this._fetchDepartures.run();
+    this.hasConnected = true;
+  }
+
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    this.clearRefreshTimer();
+    this._fetchDepartures.abort();
+  }
+
+  private clearRefreshTimer() {
+    if (this.refreshTimer !== undefined) clearTimeout(this.refreshTimer);
+    this.refreshTimer = undefined;
+  }
+
+  private scheduleRefresh(delay: number) {
+    this.clearRefreshTimer();
+    this.refreshTimer = setTimeout(() => {
+      this.refreshTimer = undefined;
+      if (this.isConnected) void this._fetchDepartures.run();
+    }, delay);
+  }
 
   static styles = css`
     .station-header {
@@ -45,6 +97,12 @@ export class DepartureMonitor extends LitElement {
       display: flex;
       flex-direction: column;
       gap: 1rem;
+    }
+
+    .last-updated {
+      margin-top: 1rem;
+      font-size: 0.8em;
+      color: var(--secondary-text-color);
     }
   `
 
@@ -82,7 +140,7 @@ export class DepartureMonitor extends LitElement {
         ${this._fetchDepartures.render({
           initial: () => html`<div>Loading data...</div>`,
           pending: () => html`<div>Loading data...</div>`,
-          complete: (result: StationMonitorRequest) => html`
+          complete: ({ data: result, fetchedAt }: DepartureResult) => html`
             <div>
               <div class="station-header">
                 <svg  xmlns="http://www.w3.org/2000/svg" height="40" viewBox="0 0 74 74">
@@ -101,6 +159,9 @@ export class DepartureMonitor extends LitElement {
                     : "Keine bevorstehenden Abfahrten."}</div>`
                   : ""}
               </div>
+              ${this.showLastUpdated
+                ? html`<div class="last-updated">Zuletzt aktualisiert: ${fetchedAt.toLocaleString("de-DE")}</div>`
+                : ""}
             </div>
           `,
           error: (e) => html`<div class="error">${e}</div>`
